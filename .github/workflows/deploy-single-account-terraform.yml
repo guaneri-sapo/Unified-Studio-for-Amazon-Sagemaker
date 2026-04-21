@@ -1,0 +1,138 @@
+name: Deploy Single-Account Terraform
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        options:
+          - dev
+          - shared
+          - prod
+      action:
+        description: Terraform action
+        required: true
+        type: choice
+        options:
+          - plan
+          - apply
+          - destroy
+        default: plan
+      tfvars_file:
+        description: Optional tfvars path relative to repo root (default enviornments/<environment>/terraform.tfvars)
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  terraform:
+    name: Terraform ${{ github.event.inputs.action }} (${{ github.event.inputs.environment }})
+    runs-on: [self-hosted, aws, ecs, enterprise]
+    environment: ${{ github.event.inputs.environment }}
+    defaults:
+      run:
+        working-directory: terraform/examples/single-account
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set AWS account and region
+        shell: bash
+        run: |
+          ENVIRONMENT="${{ github.event.inputs.environment }}"
+
+          if [ "$ENVIRONMENT" = "prod" ]; then
+            echo "AWS_REGION=${{ vars.PROD_AWS_REGION || 'us-east-1' }}" >> "$GITHUB_ENV"
+            echo "AWS_ACCOUNT_ID=${{ vars.PROD_AWS_ACCOUNT_ID }}" >> "$GITHUB_ENV"
+          elif [ "$ENVIRONMENT" = "dev" ]; then
+            echo "AWS_REGION=${{ vars.DEV_AWS_REGION || 'us-east-1' }}" >> "$GITHUB_ENV"
+            echo "AWS_ACCOUNT_ID=${{ vars.DEV_AWS_ACCOUNT_ID }}" >> "$GITHUB_ENV"
+          elif [ "$ENVIRONMENT" = "shared" ]; then
+            echo "AWS_REGION=${{ vars.SHARED_AWS_REGION || 'us-east-1' }}" >> "$GITHUB_ENV"
+            echo "AWS_ACCOUNT_ID=${{ vars.SHARED_AWS_ACCOUNT_ID }}" >> "$GITHUB_ENV"
+          else
+            echo "AWS_REGION=us-east-1" >> "$GITHUB_ENV"
+            echo "AWS_ACCOUNT_ID=" >> "$GITHUB_ENV"
+          fi
+
+          echo "ASSUME_ROLE_NAME=${{ vars.ASSUME_ROLE_NAME }}" >> "$GITHUB_ENV"
+
+      - name: Validate required CI variables
+        shell: bash
+        run: |
+          test -n "${AWS_ACCOUNT_ID}" || (echo "Missing AWS_ACCOUNT_ID for selected environment" && exit 1)
+          test -n "${ASSUME_ROLE_NAME}" || (echo "Missing ASSUME_ROLE_NAME variable" && exit 1)
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ env.AWS_ACCOUNT_ID }}:role/${{ env.ASSUME_ROLE_NAME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      # *.tfvars is gitignored; for CI set a multiline Environment secret TERRAFORM_TFVARS on dev/shared/prod GitHub Environments.
+      - name: Write terraform.tfvars from GitHub secret (optional)
+        shell: bash
+        env:
+          TFVARS_BODY: ${{ secrets.TERRAFORM_TFVARS }}
+        run: |
+          ENVIRONMENT="${{ github.event.inputs.environment }}"
+          TARGET="$GITHUB_WORKSPACE/terraform/examples/single-account/enviornments/${ENVIRONMENT}/terraform.tfvars"
+          if [ -n "$TFVARS_BODY" ]; then
+            printf '%s\n' "$TFVARS_BODY" > "$TARGET"
+            echo "Wrote terraform.tfvars from TERRAFORM_TFVARS secret."
+          fi
+
+      - name: Resolve env paths (backend + tfvars)
+        shell: bash
+        run: |
+          ENVIRONMENT="${{ github.event.inputs.environment }}"
+          BASE="terraform/examples/single-account/enviornments/${ENVIRONMENT}"
+          BACKEND_CFG="$GITHUB_WORKSPACE/${BASE}/backend.hcl"
+
+          if [ -n "${{ github.event.inputs.tfvars_file }}" ]; then
+            TFVARS_PATH="$GITHUB_WORKSPACE/${{ github.event.inputs.tfvars_file }}"
+          else
+            TFVARS_PATH="$GITHUB_WORKSPACE/${BASE}/terraform.tfvars"
+          fi
+
+          test -f "$BACKEND_CFG" || (echo "Missing backend config: $BACKEND_CFG" && exit 1)
+          test -f "$TFVARS_PATH" || (echo "Missing tfvars: $TFVARS_PATH" && exit 1)
+
+          echo "BACKEND_CONFIG=$BACKEND_CFG" >> "$GITHUB_ENV"
+          echo "TFVARS_PATH=$TFVARS_PATH" >> "$GITHUB_ENV"
+
+      - name: Terraform Init
+        shell: bash
+        run: terraform init -input=false -backend-config="$BACKEND_CONFIG"
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Terraform Plan
+        if: ${{ github.event.inputs.action == 'plan' || github.event.inputs.action == 'apply' }}
+        run: |
+          terraform plan \
+            -input=false \
+            -var-file="$TFVARS_PATH" \
+            -out=tfplan
+
+      - name: Terraform Apply
+        if: ${{ github.event.inputs.action == 'apply' }}
+        run: terraform apply -input=false -auto-approve tfplan
+
+      - name: Terraform Destroy
+        if: ${{ github.event.inputs.action == 'destroy' }}
+        run: |
+          terraform destroy \
+            -input=false \
+            -var-file="$TFVARS_PATH" \
+            -auto-approve
