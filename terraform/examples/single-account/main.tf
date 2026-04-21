@@ -136,13 +136,13 @@ module "project_profile_policy_grant" {
   ]
 }
 
-module "sample_project" {
-  source = "../../constructs/create_project"
-  domain_id = awscc_datazone_domain.domain.domain_id
-  project_profile_id = module.project_profiles.all_capabilities_project_profile_id
-  name = "DeployedProjectV2"
-  users = toset([for user in aws_datazone_user_profile.sso_users: user.user_identifier])
-}
+# module "sample_project" {
+#   source = "../../constructs/create_project"
+#   domain_id = awscc_datazone_domain.domain.domain_id
+#   project_profile_id = module.project_profiles.all_capabilities_project_profile_id
+#   name = "DeployedProjectV2"
+#   users = toset([for user in aws_datazone_user_profile.sso_users: user.user_identifier])
+# }
 
 /* 
  * The following commands deploy an empty project profile with the name "Generative AI model governance" and 

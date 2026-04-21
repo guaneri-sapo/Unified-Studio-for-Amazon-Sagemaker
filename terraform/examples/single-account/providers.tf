@@ -1,5 +1,7 @@
 # This is where to configure providers
 terraform {
+  backend "s3" {}
+
   required_providers {
     aws = {
       source  = "hashicorp/aws"
